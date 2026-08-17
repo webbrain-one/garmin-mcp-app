@@ -51,30 +51,35 @@ export async function login(
   const csrfToken = extractCsrf(signinHtml);
 
   // Step 3: Submit credentials
-  const loginResp = await fetchWithCookies(`${SSO}/signin?${SIGNIN_PARAMS}`, jar, config, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Referer: `${SSO}/signin?${SIGNIN_PARAMS}`,
+  const { resp: loginResp, finalUrl: loginUrl } = await fetchFollowing(
+    `${SSO}/signin?${SIGNIN_PARAMS}`,
+    jar,
+    config,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Referer: `${SSO}/signin?${SIGNIN_PARAMS}`,
+      },
+      body: new URLSearchParams({
+        username: email,
+        password: password,
+        embed: "true",
+        _csrf: csrfToken,
+      }),
     },
-    body: new URLSearchParams({
-      username: email,
-      password: password,
-      embed: "true",
-      _csrf: csrfToken,
-    }),
-    redirect: "manual",
-  });
+  );
 
   if (loginResp.status === 429) {
     throw new GarminRateLimitError();
   }
 
   const loginHtml = await loginResp.text();
-  const title = extractTitle(loginHtml);
+  const isMfa =
+    /verifyMFA|loginEnterMfaCode/i.test(loginUrl) || /MFA|Challenge/i.test(loginHtml);
 
   // Handle MFA
-  if (title.includes("MFA") || title.includes("Challenge")) {
+  if (isMfa) {
     return {
       status: "needs_mfa",
       mfaState: {
@@ -85,6 +90,7 @@ export async function login(
     };
   }
 
+  const title = extractTitle(loginHtml);
   if (title !== "Success") {
     throw new GarminAuthError(`Login failed: "${title}"`);
   }
@@ -102,20 +108,24 @@ export async function submitMfa(
   const SSO = `https://sso.${config.domain}/sso`;
   const params = new URLSearchParams(mfaState.signinParams);
 
-  const resp = await fetchWithCookies(`${SSO}/verifyMFA/loginEnterMfaCode?${params}`, jar, config, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Referer: `${SSO}/verifyMFA/loginEnterMfaCode?${params}`,
+  const { resp } = await fetchFollowing(
+    `${SSO}/verifyMFA/loginEnterMfaCode?${params}`,
+    jar,
+    config,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Referer: `${SSO}/verifyMFA/loginEnterMfaCode?${params}`,
+      },
+      body: new URLSearchParams({
+        "mfa-code": mfaCode,
+        embed: "true",
+        _csrf: mfaState.csrfToken,
+        fromPage: "setupEnterMfaCode",
+      }),
     },
-    body: new URLSearchParams({
-      "mfa-code": mfaCode,
-      embed: "true",
-      _csrf: mfaState.csrfToken,
-      fromPage: "setupEnterMfaCode",
-    }),
-    redirect: "manual",
-  });
+  );
 
   if (resp.status === 429) {
     throw new GarminRateLimitError();
@@ -161,6 +171,41 @@ async function fetchWithCookies(
   }
 
   return resp;
+}
+
+// Follows 3xx redirects manually so cookies set on intermediate hops are
+// captured in the jar (native fetch "follow" does not manage cookies across
+// redirects). After a redirect the method becomes GET with no body, per the
+// HTTP semantics for 302/303. Returns the final non-redirect response, with
+// `finalUrl` carrying the last location so callers can branch on it.
+async function fetchFollowing(
+  url: string,
+  jar: CookieJar,
+  config: SsoConfig,
+  init?: RequestInit,
+  maxRedirects = 10,
+): Promise<{ resp: Response; finalUrl: string }> {
+  let currentUrl = url;
+  let currentInit: RequestInit = { ...init, redirect: "manual" };
+
+  for (let i = 0; i < maxRedirects; i++) {
+    const resp = await fetchWithCookies(currentUrl, jar, config, currentInit);
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get("location");
+      if (!location) {
+        return { resp, finalUrl: currentUrl };
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      // Subsequent hop is a plain GET; drop method, body, and content headers.
+      currentInit = { redirect: "manual" };
+      continue;
+    }
+
+    return { resp, finalUrl: currentUrl };
+  }
+
+  throw new GarminAuthError("Too many redirects during SSO login");
 }
 
 function extractCsrf(html: string): string {
