@@ -1,3 +1,5 @@
+
+
 # Garmin MCP App
 
 Connect your Garmin watch to Claude Desktop. Explore interactive charts.
@@ -92,7 +94,7 @@ npm run prepare
 npm run dev        # watch-build server + UI
 npm run dev:ui     # standalone UI dev at localhost:5173
 npm run test:lib   # run garmin-connect tests
-npm run pack       # build + package .mcpb bundle
+npm run pack       # build + package garmin-mcp-app.mcpb
 ```
 
 `npm run dev:ui` opens `http://localhost:5173` with the React UI wired to the real MCP server in-process. You can test login, MFA, and logout against the actual Garmin API without deploying to Claude Desktop.
